@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: 自用规则
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 20 * * *' # 北京时间每天 04:17
+
+permissions:
+  contents: write
+
+concurrency:
+  group: adgh-daily-rules
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - name: 下载、校验并去重
+        shell: python
+        run: |
+          import os, subprocess, tempfile
+          from pathlib import Path
+
+          sources = [
+            ("AWAvenue Ads Rule", "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/AWAvenue-Ads-Rule.txt", 500),
+            ("anti-AD", "https://anti-ad.net/easylist.txt", 50000),
+            ("AdRules DNS List", "https://gitlab.com/cats-team/adrules/-/raw/main/dns.txt", 120000),
+            ("AdGuard DNS filter", "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", 110000),
+          ]
+          target = Path("adgh-self.txt")
+          if target.is_symlink():
+              raise ValueError("输出文件不能是符号链接")
+          header = ["! Title: 自用规则", "! Expires: 1 day", "! 四源合并，仅删除相同规则。来源及许可见下方。"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          header.extend(["! Modified by " + repo.split("/")[0] + " — merged, trimmed and deduplicated",
+                         "! Source and history: https://github.com/" + repo,
+                         "! GPL-3.0: https://github.com/" + repo + "/blob/main/LICENSE",
+                         "! TG-Twilight / AWAvenue Ads Rule and AdguardTeam / AdGuard DNS filter: GPL-3.0",
+                         "! Cats-Team / AdRules: https://github.com/Cats-Team/AdRules/blob/script/Source.md",
+                         "! anti-AD / privacy-protection-tools: https://github.com/privacy-protection-tools/anti-AD"])
+          notice = subprocess.check_output(["curl", "-fsSL", "--proto", "=https", "--retry", "3",
+              "--max-time", "25", "--max-filesize", "16384",
+              "https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/master/LICENSE"]).decode("utf-8-sig")
+          if not notice.startswith("MIT License") or "gently" not in notice or "SOFTWARE" not in notice:
+              raise ValueError("anti-AD 许可有变化，请核对")
+          header.extend("! " + line for line in notice.splitlines())
+          intro = """# 自用规则
+          
+          供 AdGuard Home 使用。每天北京时间 04:17 计划更新，首次运行后可复制下面的订阅地址。
+          
+          https://raw.githubusercontent.com/a17437/adguardhome-rules/main/adgh-self.txt
+          
+          ## 来源与许可
+          
+          感谢以下项目的维护者及原始贡献者。
+          
+          | 规则 | 项目 | 许可或上游说明 |
+          | --- | --- | --- |
+          | AWAvenue Ads Rule | [TG-Twilight](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) | [GPL-3.0](https://github.com/TG-Twilight/AWAvenue-Ads-Rule/blob/main/LICENSE) |
+          | anti-AD | [privacy-protection-tools](https://github.com/privacy-protection-tools/anti-AD) | [MIT，gently](https://github.com/privacy-protection-tools/anti-AD/blob/master/LICENSE) |
+          | AdRules DNS List | [Cats-Team](https://github.com/Cats-Team/AdRules#license) | [各上游作者及许可](https://github.com/Cats-Team/AdRules/blob/script/Source.md) |
+          | AdGuard DNS filter | [AdguardTeam](https://github.com/AdguardTeam/AdguardSDNSFilter) | [GPL-3.0](https://github.com/AdguardTeam/AdguardSDNSFilter/blob/master/LICENSE) |
+          
+          ## 合并方式
+          
+          a17437 使用 [GitHub Actions](.github/workflows/adgh-daily.yml) 按表中顺序合并，移除空行、重复文件头和普通注释，去掉行首尾空白，保留相同规则首次出现的位置。保留例外规则和正则表达式，不按父域名裁剪。修改日期见 [提交记录](https://github.com/a17437/adguardhome-rules/commits/main/adgh-self.txt)。
+          
+          工作流采用 [GPL-3.0](LICENSE)。第三方规则由原作者保留权利，各自适用原许可。订阅文件头列出来源及许可信息。独立白名单需在 AdGuard Home 中单独维护。
+          """
+          page = Path("README.md")
+          if page.is_symlink():
+              raise ValueError("README 不能是符号链接")
+          if page.exists() and page.read_text(encoding="utf-8").split() == ["#", "adguardhome-rules", "自用规则"]:
+              page.write_text(intro, encoding="utf-8", newline="\n")
+          rules = {}
+          total = 0
+          counts = {}
+          old = target.read_text(encoding="utf-8").splitlines() if target.exists() else []
+          for line in old:
+              if line.startswith("! Count: "):
+                  name, count = line[9:].rsplit(" = ", 1)
+                  counts[name] = int(count)
+          if old and old[0] != header[0]:
+              raise ValueError("同名文件已存在，请先检查用途")
+          for name, url, minimum in sources:
+              with tempfile.TemporaryDirectory() as tmp:
+                  src = Path(tmp) / "list.txt"
+                  subprocess.run(["curl", "-fsSL", "--proto", "=https", "--retry", "3",
+                                  "--connect-timeout", "12", "--max-time", "70",
+                                  "--retry-max-time", "100", "--max-filesize", "33554432",
+                                  "-o", str(src), url], check=True)
+                  text = src.read_text(encoding="utf-8-sig")
+              if name.lower() not in text[:2048].lower() or "\x00" in text:
+                  raise ValueError(name + " 文件头异常")
+              before = len(rules)
+              n = 0
+              header.extend(["!", "! Source: " + name, "! URL: " + url])
+              for raw in text.splitlines():
+                  s = raw.strip()
+                  if not s or s.lower().startswith("[adblock"):
+                      continue
+                  if s.startswith("!#") or s.startswith("<"):
+                      raise ValueError(name + " 包含预处理指令或网页内容，请检查上游")
+                  if s.startswith(("!", "#")):
+                      if s.lower().lstrip("!# ").startswith(("license", "homepage", "copyright", "powered by", "source:")):
+                          header.append("! " + s.lstrip("!# "))
+                      continue
+                  n += 1
+                  rules[s] = None
+              if n < max(minimum, counts.get(name, 0) * 0.7):
+                  raise ValueError(f"{name} 规则数异常：{n}")
+              total += n
+              header.append(f"! Count: {name} = {n}")
+              print(f"{name}：{n} 条，新增 {len(rules)-before} 条")
+          prev = sum(1 for line in old if line and not line.startswith("!"))
+          if len(rules) < prev * 0.7:
+              raise ValueError("合并后规则数量异常下降")
+          summary = f"原始 {total} 条，去重后 {len(rules)} 条，删除 {total-len(rules)} 条重复规则（{1-len(rules)/total:.2%}）"
+          print(summary)
+          header.extend(["!", "! " + summary])
+          target.write_text("\n".join([*header, *rules, ""]), encoding="utf-8", newline="\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              print(summary, file=f)
+              print("订阅文件：[adgh-self.txt](" + os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + "/blob/" + os.environ["GITHUB_REF_NAME"] + "/adgh-self.txt)", file=f)
+      - name: 有变化时更新订阅
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- adgh-self.txt README.md
+          if git diff --cached --quiet; then
+            echo '规则没有变化'
+            exit 0
+          fi
+          git commit -m '更新自用规则' -- adgh-self.txt README.md
+          git push origin "HEAD:$GITHUB_REF"
