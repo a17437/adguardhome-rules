@@ -31,8 +31,9 @@ jobs:
             ("AdRules DNS List", "https://gitlab.com/cats-team/adrules/-/raw/main/dns.txt", 120000),
             ("AdGuard DNS filter", "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", 110000),
           ]
-          target = Path("adgh-self.txt")
-          if target.is_symlink():
+          target = Path("rules.txt")
+          legacy = Path("adgh-self.txt")
+          if target.is_symlink() or legacy.is_symlink():
               raise ValueError("输出文件不能是符号链接")
           header = ["! Title: 自用规则", "! Expires: 1 day"]
           header.extend(["! Merged and deduplicated. Original licenses apply.",
@@ -45,32 +46,49 @@ jobs:
           if not notice.startswith("MIT License") or "gently" not in notice or "SOFTWARE" not in notice:
               raise ValueError("anti-AD 许可有变化，请核对")
           header.extend("! " + line for line in notice.splitlines())
-          intro = """# 自用规则
+          repo = os.environ["GITHUB_REPOSITORY"]
+          intro = f"""# 自用规则
           
-          AdGuard Home DNS 过滤规则，每日更新。
-
-          **订阅** · 打开 [adgh-self.txt](./adgh-self.txt)，点击 Raw，复制地址。
-
+          适用于 AdGuard Home 的 DNS 过滤规则，合并以下四份订阅，每天更新一次。
+          
+          ## 订阅地址
+          
+          ```text
+          https://raw.githubusercontent.com/{repo}/main/rules.txt
+          ```
+          
+          在 AdGuard Home 的「过滤器 → DNS 黑名单」中添加上面的地址。已订阅下表中规则的，确认新订阅加载成功后即可停用原订阅。独立白名单照常保留。
+          
           ## 规则来源
           
-          - [秋风广告规则](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) · TG-Twilight · [GPL-3.0](https://github.com/TG-Twilight/AWAvenue-Ads-Rule/blob/main/LICENSE)
-          - [anti-AD](https://github.com/privacy-protection-tools/anti-AD) · gently · [MIT](https://github.com/privacy-protection-tools/anti-AD/blob/master/LICENSE)
-          - [AdRules DNS List](https://github.com/Cats-Team/AdRules) · Cats-Team · [上游作者和许可](https://github.com/Cats-Team/AdRules/blob/script/Source.md)
-          - [AdGuard DNS filter](https://github.com/AdguardTeam/AdguardSDNSFilter) · AdGuard · [GPL-3.0](https://github.com/AdguardTeam/AdguardSDNSFilter/blob/master/LICENSE)
+          | 规则 | 作者 / 团队 | 许可 | 订阅 |
+          | --- | --- | --- | --- |
+          | [秋风广告规则](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) | TG-Twilight | [GPL-3.0](https://github.com/TG-Twilight/AWAvenue-Ads-Rule/blob/main/LICENSE) | [原文](https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/AWAvenue-Ads-Rule.txt) |
+          | [anti-AD](https://github.com/privacy-protection-tools/anti-AD) | gently | [MIT](https://github.com/privacy-protection-tools/anti-AD/blob/master/LICENSE) | [原文](https://anti-ad.net/easylist.txt) |
+          | [AdRules DNS List](https://github.com/Cats-Team/AdRules) | Cats-Team | [上游作者和许可](https://github.com/Cats-Team/AdRules/blob/script/Source.md) | [原文](https://gitlab.com/cats-team/adrules/-/raw/main/dns.txt) |
+          | [AdGuard DNS filter](https://github.com/AdguardTeam/AdguardSDNSFilter) | AdGuard | [GPL-3.0](https://github.com/AdguardTeam/AdguardSDNSFilter/blob/master/LICENSE) | [原文](https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt) |
           
-          感谢以上项目的维护者。规则沿用各自的许可。[合并脚本](.github/workflows/adgh-daily.yml) · [GPL-3.0](LICENSE)
+          ## 更新说明
+          
+          - 每天北京时间 04:17 计划更新。下载失败或规则数异常下降时，保留上一版。
+          - 去掉首尾空白后按整行去重，保留正则、通配符和例外规则。
+          
+          感谢各项目的维护者和贡献者。规则版权归原作者所有，沿用各自的许可。
           """
           page = Path("README.md")
           if page.is_symlink():
               raise ValueError("README 不能是符号链接")
           current = page.read_text(encoding="utf-8").strip() if page.exists() else ""
           previous = "e68c4735f4b7e59693f11a3b094d8bd13569679e57bd8755443f6c9834e97e99"
-          if not current or current.split() == ["#", "adguardhome-rules", "自用规则"] or hashlib.sha256(current.encode()).hexdigest() in (previous, "1c24fed613ed58eef418f4b3c4d62fdd3292962cffc0e8805109eb1dc19bf8ab"):
-              page.write_text(intro, encoding="utf-8", newline="\n")
+          update_page = not current or current.split() == ["#", "adguardhome-rules", "自用规则"] or hashlib.sha256(current.encode()).hexdigest() in (previous, "0cbc4f9ae40ab69a47a5b5a3a361e017f2ef27cb97ad71a09bf8110895e213c8", "1c24fed613ed58eef418f4b3c4d62fdd3292962cffc0e8805109eb1dc19bf8ab")
           rules = {}
           total = 0
           counts = {}
-          old = target.read_text(encoding="utf-8").splitlines() if target.exists() else []
+          prior = target if target.exists() else legacy
+          old = prior.read_text(encoding="utf-8").splitlines() if prior.exists() else []
+          migrate = legacy.exists() and not target.exists() and old and old[0] == header[0]
+          if migrate and sum(s.startswith("! Count: ") for s in old) != len(sources):
+              raise ValueError("旧文件来源不明，请核对后再迁移")
           for line in old:
               if line.startswith("! Count: "):
                   name, count = line[9:].rsplit(" = ", 1)
@@ -116,16 +134,23 @@ jobs:
           header.insert(4, "! Sources: AWAvenue / anti-AD / AdRules / AdGuard DNS filter")
           header.insert(5, "!")
           target.write_text("\n".join([*header[:6], *rules, "!", *header[6:], ""]), encoding="utf-8", newline="\n")
+          if update_page:
+              page.write_text(intro, encoding="utf-8", newline="\n")
+          if migrate:
+              legacy.unlink()
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
               print(summary, file=f)
       - name: 更新订阅
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- adgh-self.txt README.md
+          git add -- rules.txt README.md
+          if git ls-files --error-unmatch adgh-self.txt >/dev/null 2>&1 && [ ! -e adgh-self.txt ]; then
+            git add -u -- adgh-self.txt
+          fi
           if git diff --cached --quiet; then
             echo '规则没有变化'
             exit 0
           fi
-          git commit -m '更新自用规则' -- adgh-self.txt README.md
+          git commit -m '更新自用规则'
           git push origin "HEAD:$GITHUB_REF"
