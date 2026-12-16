@@ -19,10 +19,10 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6
-      - name: 下载、校验并去重
+      - name: 合并规则
         shell: python
         run: |
-          import os, subprocess, tempfile
+          import os, subprocess, tempfile, hashlib
           from pathlib import Path
 
           sources = [
@@ -34,11 +34,8 @@ jobs:
           target = Path("adgh-self.txt")
           if target.is_symlink():
               raise ValueError("输出文件不能是符号链接")
-          header = ["! Title: 自用规则", "! Expires: 1 day", "! 四源合并，仅删除相同规则。来源及许可见下方。"]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          header.extend(["! Modified by " + repo.split("/")[0] + " — merged, trimmed and deduplicated",
-                         "! Source and history: https://github.com/" + repo,
-                         "! GPL-3.0: https://github.com/" + repo + "/blob/main/LICENSE",
+          header = ["! Title: 自用规则", "! Expires: 1 day"]
+          header.extend(["! Merged and deduplicated. Original licenses apply.",
                          "! TG-Twilight / AWAvenue Ads Rule and AdguardTeam / AdGuard DNS filter: GPL-3.0",
                          "! Cats-Team / AdRules: https://github.com/Cats-Team/AdRules/blob/script/Source.md",
                          "! anti-AD / privacy-protection-tools: https://github.com/privacy-protection-tools/anti-AD"])
@@ -50,31 +47,25 @@ jobs:
           header.extend("! " + line for line in notice.splitlines())
           intro = """# 自用规则
           
-          供 AdGuard Home 使用。每天北京时间 04:17 计划更新，首次运行后可复制下面的订阅地址。
+          AdGuard Home DNS 过滤规则，每日更新。
+
+          **订阅** · 打开 [adgh-self.txt](./adgh-self.txt)，点击 Raw，复制地址。
+
+          ## 规则来源
           
-          https://raw.githubusercontent.com/a17437/adguardhome-rules/main/adgh-self.txt
+          - [秋风广告规则](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) · TG-Twilight · [GPL-3.0](https://github.com/TG-Twilight/AWAvenue-Ads-Rule/blob/main/LICENSE)
+          - [anti-AD](https://github.com/privacy-protection-tools/anti-AD) · gently · [MIT](https://github.com/privacy-protection-tools/anti-AD/blob/master/LICENSE)
+          - [AdRules DNS List](https://github.com/Cats-Team/AdRules) · Cats-Team · [上游作者和许可](https://github.com/Cats-Team/AdRules/blob/script/Source.md)
+          - [AdGuard DNS filter](https://github.com/AdguardTeam/AdguardSDNSFilter) · AdGuard · [GPL-3.0](https://github.com/AdguardTeam/AdguardSDNSFilter/blob/master/LICENSE)
           
-          ## 来源与许可
-          
-          感谢以下项目的维护者及原始贡献者。
-          
-          | 规则 | 项目 | 许可或上游说明 |
-          | --- | --- | --- |
-          | AWAvenue Ads Rule | [TG-Twilight](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) | [GPL-3.0](https://github.com/TG-Twilight/AWAvenue-Ads-Rule/blob/main/LICENSE) |
-          | anti-AD | [privacy-protection-tools](https://github.com/privacy-protection-tools/anti-AD) | [MIT，gently](https://github.com/privacy-protection-tools/anti-AD/blob/master/LICENSE) |
-          | AdRules DNS List | [Cats-Team](https://github.com/Cats-Team/AdRules#license) | [各上游作者及许可](https://github.com/Cats-Team/AdRules/blob/script/Source.md) |
-          | AdGuard DNS filter | [AdguardTeam](https://github.com/AdguardTeam/AdguardSDNSFilter) | [GPL-3.0](https://github.com/AdguardTeam/AdguardSDNSFilter/blob/master/LICENSE) |
-          
-          ## 合并方式
-          
-          a17437 使用 [GitHub Actions](.github/workflows/adgh-daily.yml) 按表中顺序合并，移除空行、重复文件头和普通注释，去掉行首尾空白，保留相同规则首次出现的位置。保留例外规则和正则表达式，不按父域名裁剪。修改日期见 [提交记录](https://github.com/a17437/adguardhome-rules/commits/main/adgh-self.txt)。
-          
-          工作流采用 [GPL-3.0](LICENSE)。第三方规则由原作者保留权利，各自适用原许可。订阅文件头列出来源及许可信息。独立白名单需在 AdGuard Home 中单独维护。
+          感谢以上项目的维护者。规则沿用各自的许可。[合并脚本](.github/workflows/adgh-daily.yml) · [GPL-3.0](LICENSE)
           """
           page = Path("README.md")
           if page.is_symlink():
               raise ValueError("README 不能是符号链接")
-          if page.exists() and page.read_text(encoding="utf-8").split() == ["#", "adguardhome-rules", "自用规则"]:
+          current = page.read_text(encoding="utf-8").strip() if page.exists() else ""
+          previous = "e68c4735f4b7e59693f11a3b094d8bd13569679e57bd8755443f6c9834e97e99"
+          if not current or current.split() == ["#", "adguardhome-rules", "自用规则"] or hashlib.sha256(current.encode()).hexdigest() in (previous, "1c24fed613ed58eef418f4b3c4d62fdd3292962cffc0e8805109eb1dc19bf8ab"):
               page.write_text(intro, encoding="utf-8", newline="\n")
           rules = {}
           total = 0
@@ -119,14 +110,15 @@ jobs:
           prev = sum(1 for line in old if line and not line.startswith("!"))
           if len(rules) < prev * 0.7:
               raise ValueError("合并后规则数量异常下降")
-          summary = f"原始 {total} 条，去重后 {len(rules)} 条，删除 {total-len(rules)} 条重复规则（{1-len(rules)/total:.2%}）"
+          summary = f"共 {len(rules):,} 条，去掉了 {total-len(rules):,} 条重复项。"
           print(summary)
-          header.extend(["!", "! " + summary])
-          target.write_text("\n".join([*header, *rules, ""]), encoding="utf-8", newline="\n")
+          header[1:1] = [f"! Total: {len(rules)}", "! Description: AdGuard Home DNS filter"]
+          header.insert(4, "! Sources: AWAvenue / anti-AD / AdRules / AdGuard DNS filter")
+          header.insert(5, "!")
+          target.write_text("\n".join([*header[:6], *rules, "!", *header[6:], ""]), encoding="utf-8", newline="\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
               print(summary, file=f)
-              print("订阅文件：[adgh-self.txt](" + os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + "/blob/" + os.environ["GITHUB_REF_NAME"] + "/adgh-self.txt)", file=f)
-      - name: 有变化时更新订阅
+      - name: 更新订阅
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
